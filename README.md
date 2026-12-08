@@ -2,6 +2,11 @@
 
 ExamPro is a MERN Stack-based online examination application where students can attempt timed multiple-choice tests, view their results, and track their previous attempts. Admins can manage the question bank.
 
+## Live Demo
+
+- Frontend: https://exampro-ws39.onrender.com
+- Backend API: https://exampro-backend-kr7u.onrender.com/
+
 ## Features
 
 ### Student Features
@@ -104,7 +109,15 @@ Run this command from the `server` folder:
 node scripts/createAdmin.js
 ```
 
-### 4. Start Backend Server
+### 4. Seed Sample Questions
+
+To add the 10 sample MCQs to your MongoDB database, run:
+
+```bash
+node scripts/seedQuestions.js
+```
+
+### 5. Start Backend Server
 
 Development mode:
 
@@ -118,7 +131,7 @@ Production mode:
 npm start
 ```
 
-### 5. Frontend Setup
+### 6. Frontend Setup
 
 Open another terminal in the project root:
 
@@ -162,19 +175,27 @@ Open the local URL provided by Vite in your browser.
 
 ## Demo Accounts
 
-Demo credentials will be provided separately for evaluation.
+The application supports separate Student and Admin roles.
 
-- Student Account: To be provided
-- Admin Account: To be provided
+### Admin Access
+1. Open the live application.
+2. Select Admin / Recruiter on the login page.
+3. Use the admin credentials provided separately for evaluation.
+4. Admin can add, view, edit, and delete examination questions.
 
-**Security Note:** Never commit passwords, MongoDB connection strings, or JWT secrets to GitHub.
+### Student Access
+1. Open the live application.
+2. Register a new student account.
+3. Login with the registered credentials.
+4. Start the examination and attempt the MCQs.
+5. View results and previous exam attempts.
 
-## Live Demo
+Note: Admin credentials will be shared separately with the evaluator for security reasons.
 
-Coming Soon.
+Security Note: Never commit passwords, MongoDB connection strings, or JWT secrets to GitHub.
 
 ## Author
 
 Developed as a MERN Stack Internship Assignment.
 
-**GitHub:** https://github.com/2244mv/ExamPro
+GitHub: https://github.com/2244mv/ExamPro
