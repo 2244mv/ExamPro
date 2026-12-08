@@ -12,8 +12,11 @@ const questionSchema = new mongoose.Schema(
       type: [String],
       required: true,
       validate: {
-        validator: (options) => options.length === 4,
-        message: "Exactly four options are required.",
+        validator: (options) =>
+          Array.isArray(options) &&
+          options.length === 4 &&
+          options.every((option) => option.trim().length > 0),
+        message: "Exactly four non-empty options are required.",
       },
     },
 

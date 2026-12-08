@@ -12,6 +12,7 @@ dotenv.config();
 // Database and routes
 import connectDB from "./config/db.js";
 import authRoutes from "./routes/authRoutes.js";
+import questionRoutes from "./routes/questionRoutes.js";
 
 const app = express();
 
@@ -43,6 +44,7 @@ app.get("/api/health", (req, res) => {
 
 // Authentication routes
 app.use("/api/auth", authRoutes);
+app.use("/api/questions", questionRoutes);
 
 // Handle unknown routes
 app.use((req, res) => {
