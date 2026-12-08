@@ -6,15 +6,13 @@ import { protect } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
-// Register student
+// Public routes
 router.post("/register", register);
-
-// Login student
 router.post("/login", login);
 
-// Get logged-in user
+// Protected route - get logged-in user
 router.get("/me", protect, (req, res) => {
-  res.status(200).json({
+  return res.status(200).json({
     success: true,
     user: req.user,
   });

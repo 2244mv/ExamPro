@@ -69,6 +69,17 @@ const attemptSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+// Allow only one active exam attempt per student.
+attemptSchema.index(
+  { user: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      status: "in-progress",
+    },
+  }
+);
+
 const Attempt = mongoose.model("Attempt", attemptSchema);
 
 export default Attempt;

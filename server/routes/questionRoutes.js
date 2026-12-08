@@ -12,10 +12,10 @@ import { protect, adminOnly } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
-// Student route
+// Authenticated student route
 router.get("/random", protect, getRandomQuestions);
 
-// Admin routes
+// Admin-only routes
 router.post("/", protect, adminOnly, createQuestion);
 router.get("/", protect, adminOnly, getAllQuestions);
 router.put("/:id", protect, adminOnly, updateQuestion);

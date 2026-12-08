@@ -9,10 +9,10 @@ import { protect } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
-// Get student's previous attempts
+// Get authenticated student's exam history
 router.get("/history", protect, getAttemptHistory);
 
-// Get individual exam result
+// Get an individual exam result
 router.get("/:attemptId", protect, getResult);
 
 export default router;

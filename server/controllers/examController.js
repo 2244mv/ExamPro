@@ -4,15 +4,16 @@ import Question from "../models/Question.js";
 
 const EXAM_DURATION_SECONDS = 10 * 60;
 
-// Calculate remaining time
+// Calculate remaining time using server time.
 const getRemainingSeconds = (expiresAt) => {
-  return Math.max(
-    0,
-    Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1000),
-  );
+  const expiryTime = new Date(expiresAt).getTime();
+
+  if (Number.isNaN(expiryTime)) return 0;
+
+  return Math.max(0, Math.ceil((expiryTime - Date.now()) / 1000));
 };
 
-// Prepare submitted result
+// Prepare result after submission.
 const buildResult = async (attempt) => {
   const questionIds = attempt.questions.map((item) => item.question);
 
@@ -24,26 +25,42 @@ const buildResult = async (attempt) => {
     questions.map((question) => [question._id.toString(), question]),
   );
 
-  const answers = attempt.questions
-    .map((item) => {
-      const question = questionMap.get(item.question.toString());
+  const answers = attempt.questions.map((item) => {
+    const questionId = item.question?._id || item.question;
+    const question = questionMap.get(questionId.toString());
 
-      if (!question) return null;
-
-      const selected = item.selectedOptionIndex;
-      const correct = question.correctOptionIndex;
-
+    if (!question) {
       return {
-        questionId: question._id,
-        question: question.question,
-        options: question.options,
-        selectedOptionIndex: selected,
-        correctOptionIndex: correct,
-        isCorrect: selected === correct,
-        explanation: question.explanation,
+        questionId,
+        question: "Question no longer available",
+        options: [],
+        selectedOptionIndex: item.selectedOptionIndex,
+        correctOptionIndex: null,
+        selectedAnswer: null,
+        correctAnswer: null,
+        isCorrect: false,
+        explanation: "",
       };
-    })
-    .filter(Boolean);
+    }
+
+    const selected = item.selectedOptionIndex;
+    const correct = question.correctOptionIndex;
+
+    return {
+      questionId: question._id,
+      question: question.question,
+      options: question.options,
+      selectedOptionIndex: selected,
+      correctOptionIndex: correct,
+      selectedAnswer:
+        selected !== null && selected !== undefined
+          ? question.options[selected]
+          : null,
+      correctAnswer: question.options[correct],
+      isCorrect: selected === correct,
+      explanation: question.explanation,
+    };
+  });
 
   return {
     attemptId: attempt._id,
@@ -58,36 +75,93 @@ const buildResult = async (attempt) => {
   };
 };
 
-// Submit attempt safely (also used for auto-submit)
+// Wait briefly if another request is finalizing the same attempt.
+
+const getSubmittedAttempt = async (attemptId) => {
+  for (let retry = 0; retry < 10; retry++) {
+    const attempt = await Attempt.findById(attemptId);
+
+    if (!attempt) {
+      throw new Error("Exam attempt not found.");
+    }
+
+    if (
+      attempt.status === "submitted" &&
+      attempt.score !== null &&
+      attempt.score !== undefined &&
+      attempt.correctCount !== null &&
+      attempt.wrongCount !== null
+    ) {
+      return attempt;
+    }
+
+    // Recover an interrupted submission.
+    if (attempt.status === "submitted") {
+      const questionIds = attempt.questions.map((item) => item.question);
+
+      const questions = await Question.find({
+        _id: { $in: questionIds },
+      }).select("+correctOptionIndex");
+
+      const questionMap = new Map(
+        questions.map((question) => [
+          question._id.toString(),
+          question.correctOptionIndex,
+        ]),
+      );
+
+      let correctCount = 0;
+
+      for (const item of attempt.questions) {
+        const correctOptionIndex = questionMap.get(item.question.toString());
+
+        if (
+          correctOptionIndex !== undefined &&
+          item.selectedOptionIndex === correctOptionIndex
+        ) {
+          correctCount++;
+        }
+      }
+
+      const wrongCount = attempt.questions.length - correctCount;
+
+      await Attempt.updateOne(
+        {
+          _id: attempt._id,
+          status: "submitted",
+        },
+        {
+          $set: {
+            score: correctCount,
+            correctCount,
+            wrongCount,
+          },
+        },
+      );
+
+      continue;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+
+  throw new Error("Exam submission is still being processed. Please retry.");
+};
+
+
+// Submit attempt safely.
+// The database status update acts as an atomic submission lock.
+
 const finishAttempt = async (attempt) => {
   if (attempt.status === "submitted") {
+    const completedAttempt = await getSubmittedAttempt(attempt._id);
+
     return {
       alreadySubmitted: true,
-      result: await buildResult(attempt),
+      result: await buildResult(completedAttempt),
     };
   }
 
-  const questionIds = attempt.questions.map((item) => item.question);
-
-  const questions = await Question.find({
-    _id: { $in: questionIds },
-  }).select("+correctOptionIndex");
-
-  const questionMap = new Map(
-    questions.map((question) => [question._id.toString(), question]),
-  );
-
-  let correctCount = 0;
-
-  for (const item of attempt.questions) {
-    const question = questionMap.get(item.question.toString());
-
-    if (question && item.selectedOptionIndex === question.correctOptionIndex) {
-      correctCount++;
-    }
-  }
-
-  const wrongCount = attempt.questions.length - correctCount;
   const submittedAt = new Date();
 
   const durationSeconds = Math.min(
@@ -100,8 +174,8 @@ const finishAttempt = async (attempt) => {
     ),
   );
 
-  // Only one request can change an in-progress attempt to submitted.
-  await Attempt.updateOne(
+  // Atomic submission lock.
+  const lockedAttempt = await Attempt.findOneAndUpdate(
     {
       _id: attempt._id,
       user: attempt.user,
@@ -111,37 +185,51 @@ const finishAttempt = async (attempt) => {
       $set: {
         status: "submitted",
         submittedAt,
-        score: correctCount,
-        correctCount,
-        wrongCount,
         durationSeconds,
       },
     },
+    { new: true },
   );
 
-  const updatedAttempt = await Attempt.findById(attempt._id);
+  if (!lockedAttempt) {
+    const completedAttempt = await getSubmittedAttempt(attempt._id);
+
+    return {
+      alreadySubmitted: true,
+      result: await buildResult(completedAttempt),
+    };
+  }
+
+  // This also recovers the score if a previous request was interrupted.
+  const finalizedAttempt = await getSubmittedAttempt(lockedAttempt._id);
 
   return {
     alreadySubmitted: false,
-    result: await buildResult(updatedAttempt),
+    result: await buildResult(finalizedAttempt),
   };
 };
 
-// Return questions without correct answers
+
+// Return safe questions without correct answers.
 const getSafeQuestions = (attempt) => {
-  return attempt.questions.map((item, index) => ({
-    questionId: item.question._id,
-    question: item.question.question,
-    options: item.question.options,
-    selectedOptionIndex: item.selectedOptionIndex,
-    questionNumber: index + 1,
-  }));
+  return attempt.questions.map((item, index) => {
+    const question = item.question;
+
+    return {
+      // _id is used by the frontend.
+      _id: question?._id || question,
+      questionId: question?._id || question,
+      question: question?.question || "Question unavailable",
+      options: question?.options || [],
+      selectedOptionIndex: item.selectedOptionIndex,
+      questionNumber: index + 1,
+    };
+  });
 };
 
 // START EXAM
 export const startExam = async (req, res) => {
   try {
-    // Resume an existing active attempt instead of creating duplicates.
     let existingAttempt = await Attempt.findOne({
       user: req.user.id,
       status: "in-progress",
@@ -182,6 +270,7 @@ export const startExam = async (req, res) => {
     }
 
     const startedAt = new Date();
+
     const expiresAt = new Date(
       startedAt.getTime() + EXAM_DURATION_SECONDS * 1000,
     );
@@ -212,6 +301,44 @@ export const startExam = async (req, res) => {
       questions: getSafeQuestions(populatedAttempt),
     });
   } catch (error) {
+    // Another simultaneous request may have created the active attempt.
+    if (error.code === 11000) {
+      try {
+        const existingAttempt = await Attempt.findOne({
+          user: req.user.id,
+          status: "in-progress",
+        }).populate("questions.question", "question options");
+
+        if (existingAttempt) {
+          const remainingSeconds = getRemainingSeconds(
+            existingAttempt.expiresAt,
+          );
+
+          if (remainingSeconds > 0) {
+            return res.status(200).json({
+              success: true,
+              message: "Existing exam resumed.",
+              attemptId: existingAttempt._id,
+              status: existingAttempt.status,
+              remainingSeconds,
+              expiresAt: existingAttempt.expiresAt,
+              questions: getSafeQuestions(existingAttempt),
+            });
+          }
+
+          const submission = await finishAttempt(existingAttempt);
+
+          return res.status(200).json({
+            success: true,
+            message: "Previous exam expired and was submitted.",
+            result: submission.result,
+          });
+        }
+      } catch (recoveryError) {
+        console.error("Exam recovery error:", recoveryError.message);
+      }
+    }
+
     console.error("Start exam error:", error.message);
 
     return res.status(500).json({
@@ -246,10 +373,12 @@ export const getAttempt = async (req, res) => {
     }
 
     if (attempt.status === "submitted") {
+      const completedAttempt = await getSubmittedAttempt(attempt._id);
+
       return res.status(200).json({
         success: true,
         message: "Exam already submitted.",
-        result: await buildResult(attempt),
+        result: await buildResult(completedAttempt),
       });
     }
 
@@ -350,6 +479,7 @@ export const saveAnswer = async (req, res) => {
       });
     }
 
+    // Atomic conditions prevent saving after expiry or submission.
     const updatedAttempt = await Attempt.findOneAndUpdate(
       {
         _id: attemptId,
@@ -369,7 +499,8 @@ export const saveAnswer = async (req, res) => {
     if (!updatedAttempt) {
       return res.status(409).json({
         success: false,
-        message: "Answer could not be saved. Exam may have expired.",
+        message:
+          "Answer could not be saved. Exam may have expired or been submitted.",
       });
     }
 

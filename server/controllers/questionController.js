@@ -1,37 +1,75 @@
 import mongoose from "mongoose";
 import Question from "../models/Question.js";
+import Attempt from "../models/Attempt.js";
+
+const validateQuestionData = ({
+  question,
+  options,
+  correctOptionIndex,
+  explanation,
+}) => {
+  if (
+    typeof question !== "string" ||
+    !question.trim() ||
+    question.trim().length > 1000
+  ) {
+    return "Question is required and must be under 1000 characters.";
+  }
+
+  if (
+    !Array.isArray(options) ||
+    options.length !== 4 ||
+    options.some(
+      (option) =>
+        typeof option !== "string" ||
+        !option.trim() ||
+        option.trim().length > 300,
+    )
+  ) {
+    return "Exactly four non-empty options are required. Each option must be under 300 characters.";
+  }
+
+  if (
+    !Number.isInteger(correctOptionIndex) ||
+    correctOptionIndex < 0 ||
+    correctOptionIndex > 3
+  ) {
+    return "Correct option index must be between 0 and 3.";
+  }
+
+  if (
+    explanation !== undefined &&
+    (typeof explanation !== "string" || explanation.length > 1000)
+  ) {
+    return "Explanation must be text under 1000 characters.";
+  }
+
+  return null;
+};
+
+// Check whether a question is used in any exam attempt.
+const isQuestionUsed = async (questionId) => {
+  return Attempt.exists({
+    "questions.question": questionId,
+  });
+};
 
 // ADMIN: Add question
 export const createQuestion = async (req, res) => {
   try {
     const { question, options, correctOptionIndex, explanation } = req.body;
 
-    if (!question?.trim()) {
-      return res.status(400).json({
-        success: false,
-        message: "Question is required.",
-      });
-    }
+    const validationError = validateQuestionData({
+      question,
+      options,
+      correctOptionIndex,
+      explanation,
+    });
 
-    if (
-      !Array.isArray(options) ||
-      options.length !== 4 ||
-      options.some((option) => typeof option !== "string" || !option.trim())
-    ) {
+    if (validationError) {
       return res.status(400).json({
         success: false,
-        message: "Exactly four non-empty options are required.",
-      });
-    }
-
-    if (
-      !Number.isInteger(correctOptionIndex) ||
-      correctOptionIndex < 0 ||
-      correctOptionIndex > 3
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Correct option index must be between 0 and 3.",
+        message: validationError,
       });
     }
 
@@ -39,7 +77,7 @@ export const createQuestion = async (req, res) => {
       question: question.trim(),
       options: options.map((option) => option.trim()),
       correctOptionIndex,
-      explanation: explanation || "",
+      explanation: explanation?.trim() || "",
       createdBy: req.user.id,
     });
 
@@ -47,12 +85,16 @@ export const createQuestion = async (req, res) => {
       success: true,
       message: "Question created successfully.",
       question: {
-        id: newQuestion._id,
+        _id: newQuestion._id,
         question: newQuestion.question,
         options: newQuestion.options,
+        correctOptionIndex: newQuestion.correctOptionIndex,
+        explanation: newQuestion.explanation,
       },
     });
   } catch (error) {
+    console.error("Create question error:", error.message);
+
     return res.status(500).json({
       success: false,
       message: "Failed to create question.",
@@ -60,7 +102,7 @@ export const createQuestion = async (req, res) => {
   }
 };
 
-// ADMIN: Get all questions with answers
+// ADMIN: Get all questions with correct answers.
 export const getAllQuestions = async (req, res) => {
   try {
     const questions = await Question.find()
@@ -74,6 +116,8 @@ export const getAllQuestions = async (req, res) => {
       questions,
     });
   } catch (error) {
+    console.error("Get questions error:", error.message);
+
     return res.status(500).json({
       success: false,
       message: "Failed to fetch questions.",
@@ -81,7 +125,7 @@ export const getAllQuestions = async (req, res) => {
   }
 };
 
-// ADMIN: Update question
+// ADMIN: Update question.
 export const updateQuestion = async (req, res) => {
   try {
     const { id } = req.params;
@@ -95,38 +139,6 @@ export const updateQuestion = async (req, res) => {
 
     const { question, options, correctOptionIndex, explanation } = req.body;
 
-    if (question !== undefined && !question.trim()) {
-      return res.status(400).json({
-        success: false,
-        message: "Question cannot be empty.",
-      });
-    }
-
-    if (options !== undefined) {
-      if (
-        !Array.isArray(options) ||
-        options.length !== 4 ||
-        options.some((option) => typeof option !== "string" || !option.trim())
-      ) {
-        return res.status(400).json({
-          success: false,
-          message: "Exactly four non-empty options are required.",
-        });
-      }
-    }
-
-    if (
-      correctOptionIndex !== undefined &&
-      (!Number.isInteger(correctOptionIndex) ||
-        correctOptionIndex < 0 ||
-        correctOptionIndex > 3)
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Correct option index must be between 0 and 3.",
-      });
-    }
-
     const questionDoc = await Question.findById(id);
 
     if (!questionDoc) {
@@ -136,21 +148,41 @@ export const updateQuestion = async (req, res) => {
       });
     }
 
-    if (question !== undefined) {
-      questionDoc.question = question.trim();
+    // Preserve historical exam results.
+    const alreadyUsed = await isQuestionUsed(id);
+
+    if (alreadyUsed) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "This question is already used in an exam attempt and cannot be edited. Create a new question instead.",
+      });
     }
 
-    if (options !== undefined) {
-      questionDoc.options = options.map((option) => option.trim());
+    const updatedData = {
+      question: question !== undefined ? question : questionDoc.question,
+      options: options !== undefined ? options : questionDoc.options,
+      correctOptionIndex:
+        correctOptionIndex !== undefined
+          ? correctOptionIndex
+          : questionDoc.correctOptionIndex,
+      explanation:
+        explanation !== undefined ? explanation : questionDoc.explanation,
+    };
+
+    const validationError = validateQuestionData(updatedData);
+
+    if (validationError) {
+      return res.status(400).json({
+        success: false,
+        message: validationError,
+      });
     }
 
-    if (correctOptionIndex !== undefined) {
-      questionDoc.correctOptionIndex = correctOptionIndex;
-    }
-
-    if (explanation !== undefined) {
-      questionDoc.explanation = explanation;
-    }
+    questionDoc.question = updatedData.question.trim();
+    questionDoc.options = updatedData.options.map((option) => option.trim());
+    questionDoc.correctOptionIndex = updatedData.correctOptionIndex;
+    questionDoc.explanation = updatedData.explanation.trim();
 
     await questionDoc.save();
 
@@ -159,6 +191,8 @@ export const updateQuestion = async (req, res) => {
       message: "Question updated successfully.",
     });
   } catch (error) {
+    console.error("Update question error:", error.message);
+
     return res.status(500).json({
       success: false,
       message: "Failed to update question.",
@@ -166,7 +200,7 @@ export const updateQuestion = async (req, res) => {
   }
 };
 
-// ADMIN: Delete question
+// ADMIN: Delete question.
 export const deleteQuestion = async (req, res) => {
   try {
     const { id } = req.params;
@@ -178,7 +212,7 @@ export const deleteQuestion = async (req, res) => {
       });
     }
 
-    const question = await Question.findByIdAndDelete(id);
+    const question = await Question.findById(id);
 
     if (!question) {
       return res.status(404).json({
@@ -187,11 +221,26 @@ export const deleteQuestion = async (req, res) => {
       });
     }
 
+    // Do not delete questions referenced by exam attempts.
+    const alreadyUsed = await isQuestionUsed(id);
+
+    if (alreadyUsed) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "This question is already used in an exam attempt and cannot be deleted because it may affect historical results.",
+      });
+    }
+
+    await Question.deleteOne({ _id: id });
+
     return res.status(200).json({
       success: true,
       message: "Question deleted successfully.",
     });
   } catch (error) {
+    console.error("Delete question error:", error.message);
+
     return res.status(500).json({
       success: false,
       message: "Failed to delete question.",
@@ -199,7 +248,7 @@ export const deleteQuestion = async (req, res) => {
   }
 };
 
-// STUDENT: Get 10 random questions without answers
+// STUDENT: Get 10 random questions without answers.
 export const getRandomQuestions = async (req, res) => {
   try {
     const questions = await Question.aggregate([
@@ -226,6 +275,8 @@ export const getRandomQuestions = async (req, res) => {
       questions,
     });
   } catch (error) {
+    console.error("Get random questions error:", error.message);
+
     return res.status(500).json({
       success: false,
       message: "Failed to fetch exam questions.",

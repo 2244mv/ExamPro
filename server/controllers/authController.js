@@ -3,27 +3,70 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 
 const generateToken = (user) => {
+  if (!process.env.JWT_SECRET) {
+    throw new Error("JWT_SECRET is missing.");
+  }
+
   return jwt.sign(
     {
-      id: user._id,
+      id: user._id.toString(),
       role: user.role,
     },
     process.env.JWT_SECRET,
     {
       expiresIn: process.env.JWT_EXPIRES_IN || "1d",
+      algorithm: "HS256",
     },
   );
 };
 
-// REGISTER
+// REGISTER STUDENT
 export const register = async (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password } = req.body || {};
 
-    if (!name?.trim() || !email?.trim() || !password) {
+    // Validate input types
+    if (
+      typeof name !== "string" ||
+      typeof email !== "string" ||
+      typeof password !== "string"
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide valid registration details.",
+      });
+    }
+
+    const trimmedName = name.trim();
+    const normalizedEmail = email.trim().toLowerCase();
+
+    if (!trimmedName || !normalizedEmail || !password) {
       return res.status(400).json({
         success: false,
         message: "All fields are required.",
+      });
+    }
+
+    if (trimmedName.length < 2 || trimmedName.length > 80) {
+      return res.status(400).json({
+        success: false,
+        message: "Name must contain 2 to 80 characters.",
+      });
+    }
+
+    if (normalizedEmail.length > 254) {
+      return res.status(400).json({
+        success: false,
+        message: "Email address is too long.",
+      });
+    }
+
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    if (!emailRegex.test(normalizedEmail)) {
+      return res.status(400).json({
+        success: false,
+        message: "Please enter a valid email address.",
       });
     }
 
@@ -33,8 +76,6 @@ export const register = async (req, res) => {
         message: "Password must contain at least 8 characters.",
       });
     }
-
-    const normalizedEmail = email.trim().toLowerCase();
 
     const existingUser = await User.findOne({
       email: normalizedEmail,
@@ -49,8 +90,9 @@ export const register = async (req, res) => {
 
     const hashedPassword = await bcrypt.hash(password, 12);
 
+    // Public registration always creates a student.
     const user = await User.create({
-      name: name.trim(),
+      name: trimmedName,
       email: normalizedEmail,
       password: hashedPassword,
       role: "student",
@@ -70,6 +112,8 @@ export const register = async (req, res) => {
       },
     });
   } catch (error) {
+    console.error("Registration error:", error.message);
+
     if (error.code === 11000) {
       return res.status(409).json({
         success: false,
@@ -87,17 +131,24 @@ export const register = async (req, res) => {
 // LOGIN
 export const login = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
 
-    if (!email?.trim() || !password) {
+    if (
+      typeof email !== "string" ||
+      typeof password !== "string" ||
+      !email.trim() ||
+      !password
+    ) {
       return res.status(400).json({
         success: false,
         message: "Email and password are required.",
       });
     }
 
+    const normalizedEmail = email.trim().toLowerCase();
+
     const user = await User.findOne({
-      email: email.trim().toLowerCase(),
+      email: normalizedEmail,
     }).select("+password");
 
     if (!user) {
@@ -130,6 +181,8 @@ export const login = async (req, res) => {
       },
     });
   } catch (error) {
+    console.error("Login error:", error.message);
+
     return res.status(500).json({
       success: false,
       message: "Login failed.",
